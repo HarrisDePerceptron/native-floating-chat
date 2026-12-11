@@ -1,0 +1,18 @@
+[package]
+name = "nsh-app-float-chat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.9.0"
+nsh-base = "0.9.0"
+env_logger = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.9.0", default-features = false, features = ["svg", "net"] }
+
+gdk4-x11 = "0.11"
+x11rb = { version = "0.13", features = ["randr", "shape"] }
