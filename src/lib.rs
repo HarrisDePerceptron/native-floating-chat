@@ -9,60 +9,158 @@ use nsh_core::{
     element::desktop::{current_window, displays, window},
 };
 
+#[cfg(target_os = "linux")]
+mod x11_shape;
+
+const WINDOW_TITLE: &str = "Float Chat";
+const PANEL_RADIUS: f32 = 18.0;
 const BUTTON_SIZE: f32 = 56.0;
 const PANEL_WIDTH: f32 = 340.0;
 const PANEL_HEIGHT: f32 = 390.0;
 const PANEL_GAP: f32 = 12.0;
+const MIN_PANEL_HEIGHT: f32 = 100.0;
 
 #[native_module("float-chat/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-fn set_open(open: Signal<bool>, visible: bool) {
-    if open.get() == visible {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    button_x: f32,
+    button_y: f32,
+    panel_x: f32,
+    panel_y: f32,
+    panel_width: f32,
+    panel_height: f32,
+}
+
+impl Placement {
+    fn collapsed(x: f32, y: f32) -> Self {
+        Self {
+            x,
+            y,
+            width: BUTTON_SIZE,
+            height: BUTTON_SIZE,
+            button_x: 0.0,
+            button_y: 0.0,
+            panel_x: 0.0,
+            panel_y: 0.0,
+            panel_width: 0.0,
+            panel_height: 0.0,
+        }
+    }
+
+    fn expanded(x: f32, y: f32, work: Option<Bounds<Points>>) -> Self {
+        let (panel_x, panel_y, panel_width, panel_height) = if let Some(work) = work {
+            let left = work.origin.x.0;
+            let top = work.origin.y.0;
+            let right = left + work.size.width.0;
+            let bottom = top + work.size.height.0;
+            let width = PANEL_WIDTH.min(work.size.width.0.max(1.0));
+            let above = y - top - PANEL_GAP;
+            let below = bottom - y - BUTTON_SIZE - PANEL_GAP;
+            let opens_above = above >= PANEL_HEIGHT || (below < PANEL_HEIGHT && above >= below);
+            let height =
+                PANEL_HEIGHT.min(if opens_above { above } else { below }.max(MIN_PANEL_HEIGHT));
+            let aligned_x = if x + width <= right {
+                x
+            } else {
+                x + BUTTON_SIZE - width
+            };
+            (
+                aligned_x.clamp(left, (right - width).max(left)),
+                if opens_above {
+                    y - PANEL_GAP - height
+                } else {
+                    y + BUTTON_SIZE + PANEL_GAP
+                },
+                width,
+                height,
+            )
+        } else {
+            (x, y + BUTTON_SIZE + PANEL_GAP, PANEL_WIDTH, PANEL_HEIGHT)
+        };
+        let left = x.min(panel_x);
+        let top = y.min(panel_y);
+        Self {
+            x: left,
+            y: top,
+            width: (x + BUTTON_SIZE).max(panel_x + panel_width) - left,
+            height: (y + BUTTON_SIZE).max(panel_y + panel_height) - top,
+            button_x: x - left,
+            button_y: y - top,
+            panel_x: panel_x - left,
+            panel_y: panel_y - top,
+            panel_width,
+            panel_height,
+        }
+    }
+}
+
+fn set_open(placement: Signal<Placement>, busy: Signal<bool>, visible: bool) {
+    let previous = placement.get();
+    if busy.get() || (previous.panel_height > 0.0) == visible {
         return;
     }
-    open.set(visible);
-    let (width, height) = if visible {
-        (PANEL_WIDTH, BUTTON_SIZE + PANEL_GAP + PANEL_HEIGHT)
-    } else {
-        (BUTTON_SIZE, BUTTON_SIZE)
-    };
     let window = current_window();
-    let mut frame = WindowFrame {
-        width: Some(px(width)),
-        height: Some(px(height)),
-        ..Default::default()
-    };
-    if visible
-        && let Some(state) = window.state()
-        && let Some(display) = displays()
-            .into_iter()
-            .find(|display| Some(display.id) == state.display)
-    {
-        let work = display.visible_bounds;
-        frame.x = Some(
-            state
-                .bounds
-                .origin
-                .x
-                .min(work.origin.x + (work.size.width - px(width)).max(px(0.0))),
-        );
-        frame.y = Some(
-            state
-                .bounds
-                .origin
-                .y
-                .min(work.origin.y + (work.size.height - px(height)).max(px(0.0))),
-        );
-    }
-    window.set_bounds(frame);
+    let state = window.state();
+    let work = state
+        .as_ref()
+        .and_then(|state| {
+            displays()
+                .into_iter()
+                .find(|display| Some(display.id) == state.display)
+        })
+        .map(|display| display.visible_bounds);
+    let origin = state.as_ref().map(|state| state.bounds.origin);
+    busy.set(true);
+    spawn(async move {
+        let calculate = move |x, y, work| {
+            let x = x + previous.button_x;
+            let y = y + previous.button_y;
+            if visible {
+                Placement::expanded(x, y, work)
+            } else {
+                Placement::collapsed(x, y)
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let native = run_on_main_thread(move || x11_shape::prepare(calculate))
+            .await
+            .ok()
+            .flatten();
+        #[cfg(not(target_os = "linux"))]
+        let native: Option<Placement> = None;
+        let next = native.unwrap_or_else(|| {
+            let origin = origin.unwrap_or_else(|| Point::new(px(0.0), px(0.0)));
+            let work = if cfg!(target_os = "linux") {
+                None
+            } else {
+                work
+            };
+            calculate(origin.x.0, origin.y.0, work)
+        });
+        placement.set(next);
+        window.set_bounds(WindowFrame {
+            x: Some(px(next.x)),
+            y: Some(px(next.y)),
+            width: Some(px(next.width)),
+            height: Some(px(next.height)),
+            ..Default::default()
+        });
+        busy.set(false);
+    });
 }
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let open = signal(false);
+    let placement = signal(Placement::collapsed(0.0, 0.0));
+    let busy = signal(false);
     let draft = signal(String::new());
     let messages = signal(Vec::<String>::new());
     let transcript_scroll = element_ref();
@@ -76,13 +174,13 @@ pub fn App() -> impl IntoElement {
         }
     };
 
-    let panel = move || {
+    let panel = move |layout: Placement| {
         view()
-            .w(px(PANEL_WIDTH))
-            .h(px(PANEL_HEIGHT))
+            .w(px(layout.panel_width))
+            .h(px(layout.panel_height))
             .p_4()
             .gap_3()
-            .rounded(px(18.0))
+            .rounded(px(PANEL_RADIUS))
             .bg(rgb(0xffffff))
             .text_color(rgb(0x162039))
             .child(
@@ -95,7 +193,7 @@ pub fn App() -> impl IntoElement {
                         view()
                             .px_3()
                             .py_2()
-                            .on_press(move || set_open(open, false))
+                            .on_press(move || set_open(placement, busy, false))
                             .child(text("Close")),
                     ),
             )
@@ -146,7 +244,7 @@ pub fn App() -> impl IntoElement {
                             .submit_behavior(nsh_core::SubmitBehavior::Submit)
                             .on_key_press(move |key: &str| {
                                 if key == "Escape" {
-                                    set_open(open, false);
+                                    set_open(placement, busy, false);
                                 }
                             })
                             .value(draft)
@@ -171,10 +269,10 @@ pub fn App() -> impl IntoElement {
                 .h(px(BUTTON_SIZE))
                 .items_center()
                 .justify_center()
-                .rounded(px(28.0))
+                .rounded(px(BUTTON_SIZE / 2.0))
                 .bg(rgb(0x314fd4))
                 .text_color(rgb(0xffffff))
-                .on_press(move || set_open(open, !open.get()))
+                .on_press(move || set_open(placement, busy, placement.get().panel_height == 0.0))
                 .accessible(true).label("Toggle chat")
                 .child(view().window_drag(true).w(px(BUTTON_SIZE)).h(px(BUTTON_SIZE)).items_center().justify_center().child(svg(ImageSrc::svg_markup(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.6-.75L4 20.5l1.25-4.4a8.5 8.5 0 1 1 15.25-4.6Z" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 11.5h7" stroke="white" stroke-width="1.8" stroke-linecap="round"/></svg>"#,
@@ -190,7 +288,7 @@ pub fn App() -> impl IntoElement {
     attributes.pointer_events = Some(WindowPointerEvents::BoxNone);
     let launcher_window = window()
         .id("main")
-        .title("Float Chat")
+        .title(WINDOW_TITLE)
         .default_size(Size::new(px(BUTTON_SIZE), px(BUTTON_SIZE)))
         .attributes(attributes);
     let launcher_window =
@@ -204,16 +302,51 @@ pub fn App() -> impl IntoElement {
             launcher_window
         };
     launcher_window.content(move || {
+        #[cfg(target_os = "linux")]
+        x11_shape::install();
+
         view()
             .items_start()
             .gap(px(PANEL_GAP))
             .pointer_events(PointerEvents::BoxNone)
             .on_key_down(move |event: &nsh_core::keyboard::KeyEvent| {
                 if event.key.as_ref() == "Escape" {
-                    set_open(open, false);
+                    set_open(placement, busy, false);
                 }
             })
-            .child(launcher())
-            .child(dynamic(move || open.get().then(panel)))
+            .child(dynamic(move || {
+                let layout = placement.get();
+                let button_row = view()
+                    .flex_row()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(
+                        view()
+                            .w(px(layout.button_x))
+                            .pointer_events(PointerEvents::None),
+                    )
+                    .child(launcher());
+                let panel_row = || {
+                    view()
+                        .flex_row()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .child(
+                            view()
+                                .w(px(layout.panel_x))
+                                .pointer_events(PointerEvents::None),
+                        )
+                        .child(panel(layout))
+                };
+                let content = view()
+                    .items_start()
+                    .gap(px(PANEL_GAP))
+                    .pointer_events(PointerEvents::BoxNone);
+                if layout.panel_height == 0.0 {
+                    content.child(button_row)
+                } else if layout.button_y > 0.0 {
+                    content.child(panel_row()).child(button_row)
+                } else {
+                    content.child(button_row).child(panel_row())
+                }
+            }))
     })
 }
