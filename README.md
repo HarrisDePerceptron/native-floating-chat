@@ -1,15 +1,19 @@
 # Float Chat
 
-A native Linux chat widget written in Rust with Native Shell and GTK4. Click the speech-bubble button to open a local demo chat. Drag the button to move it. Drafts and messages stay in memory until the app exits.
+Float Chat is a desktop chat widget written in Rust with Native Shell. Click the speech-bubble button to open the local demo chat, or drag it to move the window. Drafts and messages stay in memory until the app exits.
 
-## Run
+## Start
 
-Install Rust and the GTK 4.14+ development libraries, then run:
+Install Rust and NSH CLI 0.9.0. On Linux, install the GTK 4.14+ development libraries and Clang. On macOS, install the Xcode Command Line Tools. [NSH installation guide](https://nsh.dev/docs/installation/)
+
+From the project directory, run this command.
 
 ```sh
-cargo run
+nsh run
 ```
 
-On GNOME X11 the button appears above ordinary windows in the bottom-right corner. Other display backends use a regular GTK window. Use Enter or Send to submit a message, and Escape or Close to collapse the panel.
+NSH selects the desktop backend and rebuilds the app when Rust files change. The desktop window manager can choose the launcher’s initial position and adjust it when the panel opens. On GNOME X11, NSH 0.9.0 leaves the window at the normal stacking level and can draw an opaque background in areas that still pass clicks through. [NSH desktop window API](https://nsh.dev/modules/nsh-desktop/)
 
-The project was scaffolded with NSH CLI 0.9.0. The project Codex configuration registers the NSH MCP documentation server.
+Press Enter or click Send to submit a message. Press Escape or click Close to collapse the panel. New messages appear at the bottom of the transcript.
+
+The project’s Codex configuration registers the NSH MCP documentation server.
